@@ -168,7 +168,13 @@ cmd_build() {
         -DGGML_SPACEMIT=OFF
     )
     if [ "$ARCH" = "riscv64" ]; then
-        args+=(-DGGML_RVV=ON)
+        # K1/X60 needs zfh+zvfh for the FP16 RVV intrinsics used by ggml.
+        local rvv_arch="rv64gcv_zfh_zvfh_zba_zicbop_zihintpause"
+        args+=(
+            -DGGML_RVV=ON
+            -DCMAKE_C_FLAGS="-march=$rvv_arch"
+            -DCMAKE_CXX_FLAGS="-march=$rvv_arch"
+        )
     else
         args+=(-DGGML_NATIVE=ON)
     fi
