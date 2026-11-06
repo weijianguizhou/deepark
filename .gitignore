@@ -1,0 +1,8 @@
+build/
+run/
+config.env
+models/*.gguf
+models/*.bin
+*.log
+*.pid
+__pycache__/
