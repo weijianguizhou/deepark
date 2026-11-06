@@ -28,6 +28,7 @@ SHORTLIST="${SHORTLIST:-0}"
 SHORTLIST_LIB="${SHORTLIST_LIB:-}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 FOREGROUND=0
+SETUP_INSTALL=""
 
 abs_path() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$ROOT/$1" ;; esac; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -289,6 +290,7 @@ cmd_doctor() {
 COMMAND="${1:-help}"; shift || true
 while [ $# -gt 0 ]; do
     case "$1" in
+        --install) SETUP_INSTALL="--install"; shift ;;
         --profile) PROFILE="$2"; shift 2 ;;
         --model) OPT_MODEL="$2"; shift 2 ;;
         --model-dir) MODEL_DIR="$2"; shift 2 ;;
@@ -324,7 +326,7 @@ RUN_DIR="$(abs_path "$RUN_DIR")"
 profile_defaults
 
 case "$COMMAND" in
-    setup)   cmd_setup "${1:-}" ;;
+    setup)   cmd_setup "$SETUP_INSTALL" ;;
     build)   cmd_build ;;
     run)     cmd_run ;;
     stop)    cmd_stop ;;
