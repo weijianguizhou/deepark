@@ -6,9 +6,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG="${CONFIG:-$ROOT/config.env}"
 [ -f "$CONFIG" ] && . "$CONFIG"
 
-# Prefer a source tarball shipped with the repo; fall back to deploy-vm's default.
-SOURCE="${SOURCE_TARBALL:-}"
-if [ -z "$SOURCE" ] && [ -f "$ROOT/source/llama.cpp-6df9f75-k1.tar.gz" ]; then
+# Prefer a source tarball shipped with the repo; fall back to the local delivery.
+SOURCE="${SOURCE_TARBALL:-$ROOT/source/llama.cpp-6df9f75-k1.tar.gz}"
+if [ ! -f "$SOURCE" ] && [ -f "$ROOT/source/llama.cpp-6df9f75-k1.tar.gz" ]; then
     SOURCE="$ROOT/source/llama.cpp-6df9f75-k1.tar.gz"
 fi
 
