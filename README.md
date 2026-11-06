@@ -15,7 +15,8 @@
 ## 一键部署
 
 ```bash
-cd vm
+git clone https://github.com/weijianguizhou/deepark.git
+cd deepark
 cp config.env.example config.env
 $EDITOR config.env
 ./bootstrap.sh
@@ -110,7 +111,7 @@ vm/models/
 ## 目录
 
 ```text
-vm/
+deepark/
   bootstrap.sh
   deploy-vm.sh
   download_models.sh
