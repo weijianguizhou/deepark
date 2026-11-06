@@ -41,6 +41,20 @@ $EDITOR config.env
 ./deploy-vm.sh stop
 ```
 
+## 模型部署（一键流程已包含）
+
+`bootstrap.sh` 按以下顺序部署模型，不需要手工先放模型：
+
+1. `models/` 已有 2B/4B GGUF：直接使用；
+2. 设置了 `MODELS_TARBALL=/path/models.tar.gz`：自动解包到 `models/`；
+3. 两者都没有：调用 `download_models.sh` 下载官方仓库，再调用 `convert_and_quantize.sh` 生成 Q4_0。
+
+如果官方 VM 访问不了 GitHub/HuggingFace，把包含 `models/` 的自包含包（例如 `merge_package_20261106.tar.gz`）放到仓库根目录，设置：
+
+```bash
+MODELS_TARBALL=./merge_package_20261106.tar.gz ./bootstrap.sh
+```
+
 ## 模型下载与转换
 
 官方仓库（对话版，官方命名没有 `-Instruct` 后缀）：
