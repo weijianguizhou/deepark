@@ -1,0 +1,280 @@
+diff --git a/ggml/include/ggml-profile.h b/ggml/include/ggml-profile.h
+index cc839aa..dd236c6 100644
+--- a/ggml/include/ggml-profile.h
++++ b/ggml/include/ggml-profile.h
+@@ -8,17 +8,25 @@ extern "C" {
+ #endif
+ 
+ #ifdef GGML_BUILD_PROFILE
+-extern int g_current_token_idx;
+-void ggml_profile_init_trace_file(void);
+-void ggml_profile_flush_trace(void);
+-void ggml_set_current_token_idx(int idx);
+-void ggml_trace_log_begin(const char * name, const char * cat, const char * args);
+-void ggml_trace_log_end(const char * name, const char * cat, const char * args);
+-void ggml_profile_log_op_begin(struct ggml_tensor * tensor, int ith, int nth);
+-void ggml_profile_log_op_end(struct ggml_tensor * tensor, int ith, int nth);
+-void ggml_profile_log_spacemit_op_begin(struct ggml_tensor * tensor, int ith, int nth);
+-void ggml_profile_log_spacemit_op_end(struct ggml_tensor * tensor, int ith, int nth);
+-void ggml_profile_flush_tls(void);
++/* LOCAL PATCH: ggml-base is built with hidden visibility, but these hooks are
++ * called across shared-library boundaries (ggml-cpu, ggml-spacemit).
++ * Without default visibility the link fails with undefined references. */
++#if defined(_WIN32)
++#    define GGML_PROFILE_API
++#else
++#    define GGML_PROFILE_API __attribute__((visibility("default")))
++#endif
++extern GGML_PROFILE_API int g_current_token_idx;
++GGML_PROFILE_API void ggml_profile_init_trace_file(void);
++GGML_PROFILE_API void ggml_profile_flush_trace(void);
++GGML_PROFILE_API void ggml_set_current_token_idx(int idx);
++GGML_PROFILE_API void ggml_trace_log_begin(const char * name, const char * cat, const char * args);
++GGML_PROFILE_API void ggml_trace_log_end(const char * name, const char * cat, const char * args);
++GGML_PROFILE_API void ggml_profile_log_op_begin(struct ggml_tensor * tensor, int ith, int nth);
++GGML_PROFILE_API void ggml_profile_log_op_end(struct ggml_tensor * tensor, int ith, int nth);
++GGML_PROFILE_API void ggml_profile_log_spacemit_op_begin(struct ggml_tensor * tensor, int ith, int nth);
++GGML_PROFILE_API void ggml_profile_log_spacemit_op_end(struct ggml_tensor * tensor, int ith, int nth);
++GGML_PROFILE_API void ggml_profile_flush_tls(void);
+ #else
+ #define g_current_token_idx 0
+ #define ggml_profile_init_trace_file() ((void) 0)
+diff --git a/ggml/src/ggml-cpu/arch/riscv/repack.cpp b/ggml/src/ggml-cpu/arch/riscv/repack.cpp
+index c37488c..e135797 100644
+--- a/ggml/src/ggml-cpu/arch/riscv/repack.cpp
++++ b/ggml/src/ggml-cpu/arch/riscv/repack.cpp
+@@ -203,6 +203,10 @@ void ggml_gemv_q4_0_8x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const vo
+ }
+ 
+ #if defined __riscv_zvfh
++// [GEMV patch] 两路列组并行 + 预取：
++//   · 每次循环同时处理 2 个 16 列组，复用同一份激活量化值（a_ptr[l].qs）
++//   · 对 b 权重块做 +2 预取，隐藏 DRAM 延迟
++//   · 数值语义不变（同一乘法顺序），只是提高 ILP 与访存重叠
+ void ggml_gemv_q4_0_16x1_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nr, int nc) {
+     const int qk = QK8_0;
+     const int nb = n / qk;
+@@ -223,37 +227,147 @@ void ggml_gemv_q4_0_16x1_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
+     UNUSED(blocklen);
+ 
+     const block_q8_0 * a_ptr = (const block_q8_0 *) vy;
+-    for (int x = 0; x < nc / ncols_interleaved; x++) {
+-        const block_q4_0x16 * b_ptr = (const block_q4_0x16 *) vx + (x * nb);
++    const int ngroups = nc / ncols_interleaved;
++    int g = 0;
+ 
+-        // 1x16 Accumulator
+-        vfloat32m2_t sumf = __riscv_vfmv_v_f_f32m2(0.0f, 16);
++    // [exp-3g] 三路列组并行 + 预取距离 4：进一步提高 MLP，其余语义不变
++    for (; g + 3 <= ngroups; g += 3) {
++        const block_q4_0x16 * c0 = (const block_q4_0x16 *) vx + ((g + 0) * nb);
++        const block_q4_0x16 * c1 = (const block_q4_0x16 *) vx + ((g + 1) * nb);
++        const block_q4_0x16 * c2 = (const block_q4_0x16 *) vx + ((g + 2) * nb);
++
++        vfloat32m2_t sf0 = __riscv_vfmv_v_f_f32m2(0.0f, 16);
++        vfloat32m2_t sf1 = __riscv_vfmv_v_f_f32m2(0.0f, 16);
++        vfloat32m2_t sf2 = __riscv_vfmv_v_f_f32m2(0.0f, 16);
+ 
+         for (int l = 0; l < nb; l++) {
+-            // 1x16 Integer Accumulator
+-            vint16m1_t sumi_0_lo_16 = __riscv_vmv_v_x_i16m1(0.0f, 16);
+-            vint16m1_t sumi_0_hi_16 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            if (l + 4 < nb) {
++                __builtin_prefetch((const void *)&c0[l + 4], 0, 3);
++                __builtin_prefetch((const void *)&c1[l + 4], 0, 3);
++                __builtin_prefetch((const void *)&c2[l + 4], 0, 3);
++                __builtin_prefetch((const void *)&a_ptr[l + 4], 0, 3);
++            }
++
++            const int8_t * aq = a_ptr[l].qs;
++            const float ad = *(const _Float16 *)&a_ptr[l].d;
++
++            vint16m1_t lo0 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            vint16m1_t hi0 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            vint16m1_t lo1 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            vint16m1_t hi1 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            vint16m1_t lo2 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            vint16m1_t hi2 = __riscv_vmv_v_x_i16m1(0.0f, 16);
+ 
+-            // Accumulation loop.
+             for (int i = 0; i < QK4_0 / 2; i++) {
+-                // Load `b_ptr`.
+-                const vint8mf2_t b_0_packed = __riscv_vle8_v_i8mf2((const int8_t *)&b_ptr[l].qs[i * 16], 16);
+-                const vint8mf2_t b_0_lo = __riscv_vsra_vx_i8mf2(__riscv_vsll_vx_i8mf2(b_0_packed, 4, 16), 4, 16);
+-                const vint8mf2_t b_0_hi = __riscv_vsra_vx_i8mf2(b_0_packed, 4, 16);
++                const vint8mf2_t p0 = __riscv_vle8_v_i8mf2((const int8_t *)&c0[l].qs[i * 16], 16);
++                const vint8mf2_t p1 = __riscv_vle8_v_i8mf2((const int8_t *)&c1[l].qs[i * 16], 16);
++                const vint8mf2_t p2 = __riscv_vle8_v_i8mf2((const int8_t *)&c2[l].qs[i * 16], 16);
++
++                const vint8mf2_t p0lo = __riscv_vsra_vx_i8mf2(__riscv_vsll_vx_i8mf2(p0, 4, 16), 4, 16);
++                const vint8mf2_t p0hi = __riscv_vsra_vx_i8mf2(p0, 4, 16);
++                const vint8mf2_t p1lo = __riscv_vsra_vx_i8mf2(__riscv_vsll_vx_i8mf2(p1, 4, 16), 4, 16);
++                const vint8mf2_t p1hi = __riscv_vsra_vx_i8mf2(p1, 4, 16);
++                const vint8mf2_t p2lo = __riscv_vsra_vx_i8mf2(__riscv_vsll_vx_i8mf2(p2, 4, 16), 4, 16);
++                const vint8mf2_t p2hi = __riscv_vsra_vx_i8mf2(p2, 4, 16);
++
++                lo0 = __riscv_vwmacc_vx_i16m1(lo0, aq[i],      p0lo, 16);
++                hi0 = __riscv_vwmacc_vx_i16m1(hi0, aq[16 + i], p0hi, 16);
++                lo1 = __riscv_vwmacc_vx_i16m1(lo1, aq[i],      p1lo, 16);
++                hi1 = __riscv_vwmacc_vx_i16m1(hi1, aq[16 + i], p1hi, 16);
++                lo2 = __riscv_vwmacc_vx_i16m1(lo2, aq[i],      p2lo, 16);
++                hi2 = __riscv_vwmacc_vx_i16m1(hi2, aq[16 + i], p2hi, 16);
++            }
++
++            const vint32m2_t si0 = __riscv_vwadd_vv_i32m2(lo0, hi0, 16);
++            const vint32m2_t si1 = __riscv_vwadd_vv_i32m2(lo1, hi1, 16);
++            const vint32m2_t si2 = __riscv_vwadd_vv_i32m2(lo2, hi2, 16);
++
++            const vfloat16m1_t bd0 = __riscv_vle16_v_f16m1((const _Float16 *)c0[l].d, 16);
++            const vfloat16m1_t bd1 = __riscv_vle16_v_f16m1((const _Float16 *)c1[l].d, 16);
++            const vfloat16m1_t bd2 = __riscv_vle16_v_f16m1((const _Float16 *)c2[l].d, 16);
++
++            sf0 = __riscv_vfmacc_vv_f32m2(sf0, __riscv_vfcvt_f_x_v_f32m2(si0, 16), __riscv_vfwmul_vf_f32m2(bd0, ad, 16), 16);
++            sf1 = __riscv_vfmacc_vv_f32m2(sf1, __riscv_vfcvt_f_x_v_f32m2(si1, 16), __riscv_vfwmul_vf_f32m2(bd1, ad, 16), 16);
++            sf2 = __riscv_vfmacc_vv_f32m2(sf2, __riscv_vfcvt_f_x_v_f32m2(si2, 16), __riscv_vfwmul_vf_f32m2(bd2, ad, 16), 16);
++        }
++
++        __riscv_vse32_v_f32m2(s + (g + 0) * 16, sf0, 16);
++        __riscv_vse32_v_f32m2(s + (g + 1) * 16, sf1, 16);
++        __riscv_vse32_v_f32m2(s + (g + 2) * 16, sf2, 16);
++    }
++
++    for (; g + 2 <= ngroups; g += 2) {
++        const block_q4_0x16 * b0 = (const block_q4_0x16 *) vx + ((g + 0) * nb);
++        const block_q4_0x16 * b1 = (const block_q4_0x16 *) vx + ((g + 1) * nb);
++
++        vfloat32m2_t sumf0 = __riscv_vfmv_v_f_f32m2(0.0f, 16);
++        vfloat32m2_t sumf1 = __riscv_vfmv_v_f_f32m2(0.0f, 16);
++
++        for (int l = 0; l < nb; l++) {
++            if (l + 2 < nb) {
++                __builtin_prefetch((const void *)&b0[l + 2], 0, 3);
++                __builtin_prefetch((const void *)&b1[l + 2], 0, 3);
++                __builtin_prefetch((const void *)&a_ptr[l + 2], 0, 3);
++            }
++
++            const int8_t * aq = a_ptr[l].qs;
++            const float ad = *(const _Float16 *)&a_ptr[l].d;
+ 
+-                sumi_0_lo_16 = __riscv_vwmacc_vx_i16m1(sumi_0_lo_16, a_ptr[l].qs[i], b_0_lo, 16);
+-                sumi_0_hi_16 = __riscv_vwmacc_vx_i16m1(sumi_0_hi_16, a_ptr[l].qs[16 + i], b_0_hi, 16);
++            vint16m1_t lo0 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            vint16m1_t hi0 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            vint16m1_t lo1 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            vint16m1_t hi1 = __riscv_vmv_v_x_i16m1(0.0f, 16);
++
++            for (int i = 0; i < QK4_0 / 2; i++) {
++                const vint8mf2_t p0 = __riscv_vle8_v_i8mf2((const int8_t *)&b0[l].qs[i * 16], 16);
++                const vint8mf2_t q0 = __riscv_vle8_v_i8mf2((const int8_t *)&b1[l].qs[i * 16], 16);
++                const vint8mf2_t p0lo = __riscv_vsra_vx_i8mf2(__riscv_vsll_vx_i8mf2(p0, 4, 16), 4, 16);
++                const vint8mf2_t p0hi = __riscv_vsra_vx_i8mf2(p0, 4, 16);
++                const vint8mf2_t q0lo = __riscv_vsra_vx_i8mf2(__riscv_vsll_vx_i8mf2(q0, 4, 16), 4, 16);
++                const vint8mf2_t q0hi = __riscv_vsra_vx_i8mf2(q0, 4, 16);
++
++                lo0 = __riscv_vwmacc_vx_i16m1(lo0, aq[i],      p0lo, 16);
++                hi0 = __riscv_vwmacc_vx_i16m1(hi0, aq[16 + i], p0hi, 16);
++                lo1 = __riscv_vwmacc_vx_i16m1(lo1, aq[i],      q0lo, 16);
++                hi1 = __riscv_vwmacc_vx_i16m1(hi1, aq[16 + i], q0hi, 16);
+             }
+ 
+-            const vint32m2_t sumi = __riscv_vwadd_vv_i32m2(sumi_0_lo_16, sumi_0_hi_16, 16);
++            const vint32m2_t sumi0 = __riscv_vwadd_vv_i32m2(lo0, hi0, 16);
++            const vint32m2_t sumi1 = __riscv_vwadd_vv_i32m2(lo1, hi1, 16);
+ 
+-            const vfloat16m1_t b_d = __riscv_vle16_v_f16m1((const _Float16 *)b_ptr[l].d, 16);
+-            const vfloat32m2_t d_0 = __riscv_vfwmul_vf_f32m2(b_d, *(const _Float16 *)&a_ptr[l].d, 16);
++            const vfloat16m1_t bd0 = __riscv_vle16_v_f16m1((const _Float16 *)b0[l].d, 16);
++            const vfloat16m1_t bd1 = __riscv_vle16_v_f16m1((const _Float16 *)b1[l].d, 16);
++            const vfloat32m2_t d0 = __riscv_vfwmul_vf_f32m2(bd0, ad, 16);
++            const vfloat32m2_t d1 = __riscv_vfwmul_vf_f32m2(bd1, ad, 16);
+ 
+-            sumf = __riscv_vfmacc_vv_f32m2(sumf, __riscv_vfcvt_f_x_v_f32m2(sumi, 16), d_0, 16);
++            sumf0 = __riscv_vfmacc_vv_f32m2(sumf0, __riscv_vfcvt_f_x_v_f32m2(sumi0, 16), d0, 16);
++            sumf1 = __riscv_vfmacc_vv_f32m2(sumf1, __riscv_vfcvt_f_x_v_f32m2(sumi1, 16), d1, 16);
+         }
+ 
+-        __riscv_vse32_v_f32m2(s + x * 16, sumf, 16);
++        __riscv_vse32_v_f32m2(s + (g + 0) * 16, sumf0, 16);
++        __riscv_vse32_v_f32m2(s + (g + 1) * 16, sumf1, 16);
++    }
++
++    // 尾组（ngroups 为奇数时）
++    for (; g < ngroups; g++) {
++        const block_q4_0x16 * b_ptr = (const block_q4_0x16 *) vx + (g * nb);
++        vfloat32m2_t sumf = __riscv_vfmv_v_f_f32m2(0.0f, 16);
++        for (int l = 0; l < nb; l++) {
++            vint16m1_t lo = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            vint16m1_t hi = __riscv_vmv_v_x_i16m1(0.0f, 16);
++            for (int i = 0; i < QK4_0 / 2; i++) {
++                const vint8mf2_t p = __riscv_vle8_v_i8mf2((const int8_t *)&b_ptr[l].qs[i * 16], 16);
++                const vint8mf2_t plo = __riscv_vsra_vx_i8mf2(__riscv_vsll_vx_i8mf2(p, 4, 16), 4, 16);
++                const vint8mf2_t phi = __riscv_vsra_vx_i8mf2(p, 4, 16);
++                lo = __riscv_vwmacc_vx_i16m1(lo, a_ptr[l].qs[i],      plo, 16);
++                hi = __riscv_vwmacc_vx_i16m1(hi, a_ptr[l].qs[16 + i], phi, 16);
++            }
++            const vint32m2_t sumi = __riscv_vwadd_vv_i32m2(lo, hi, 16);
++            const vfloat16m1_t b_d = __riscv_vle16_v_f16m1((const _Float16 *)b_ptr[l].d, 16);
++            const vfloat32m2_t d_in = __riscv_vfwmul_vf_f32m2(b_d, *(const _Float16 *)&a_ptr[l].d, 16);
++            sumf = __riscv_vfmacc_vv_f32m2(sumf, __riscv_vfcvt_f_x_v_f32m2(sumi, 16), d_in, 16);
++        }
++        __riscv_vse32_v_f32m2(s + g * 16, sumf, 16);
+     }
+ }
+ 
+@@ -914,10 +1028,16 @@ void ggml_gemm_q4_0_16x1_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
+     UNUSED(ncols_interleaved);
+     UNUSED(blocklen);
+ 
+-    for (int y = 0; y < nr / 4; y++) {
+-        const block_q8_0x4 * a_ptr = (const block_q8_0x4 *) vy + (y * nb);
++    // [2D-tile patch] yb(激活块) 外层 / x(权重列块) 中层 / y 内层：
++    // 同一 y 块内权重只从 DRAM 流一次（A 块留在 L2），权重流量从
++    // nr/4 次降到 nr/(4*YB) 次。
++    const int YB = 32;
++    for (int yb = 0; yb < nr / 4; yb += YB) {
++        const int yend = (yb + YB < nr / 4) ? (yb + YB) : (nr / 4);
+         for (int x = 0; x < nc / ncols_interleaved; x++) {
+             const block_q4_0x16 * b_ptr = (const block_q4_0x16 *) vx + (x * nb);
++            for (int y = yb; y < yend; y++) {
++                const block_q8_0x4 * a_ptr = (const block_q8_0x4 *) vy + (y * nb);
+ 
+             // 4x16 Accumulators
+             vfloat32m2_t sumf_0 = __riscv_vfmv_v_f_f32m2(0.0f, 16);
+@@ -976,6 +1096,7 @@ void ggml_gemm_q4_0_16x1_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const v
+             __riscv_vse32_v_f32m2(s + (y * 4 + 1) * bs + x * 16, sumf_1, 16);
+             __riscv_vse32_v_f32m2(s + (y * 4 + 2) * bs + x * 16, sumf_2, 16);
+             __riscv_vse32_v_f32m2(s + (y * 4 + 3) * bs + x * 16, sumf_3, 16);
++            }
+         }
+     }
+ }
+diff --git a/ggml/src/ggml-spacemit/CMakeLists.txt b/ggml/src/ggml-spacemit/CMakeLists.txt
+index 3edebfc..601a443 100644
+--- a/ggml/src/ggml-spacemit/CMakeLists.txt
++++ b/ggml/src/ggml-spacemit/CMakeLists.txt
+@@ -42,11 +42,12 @@ endif()
+ 
+ # global_spine_env_info is provided by ggml-spacemit.cpp and initialized
+ # from spert::backend_info() and GGML_SPACEMIT_WORKERS.
+-ggml_add_backend_library(${TARGET_NAME}
++# X60 only implements IME1; ime2_kernels.cpp hard-errors without
++# RISCV64_SPACEMIT_IME2, so only compile it when IME2 was detected.
++set(SPACEMIT_SRCS
+     ggml-spacemit.cpp
+     ime.cpp
+     ime1_kernels.cpp
+-    ime2_kernels.cpp
+     rvv_kernels.cpp
+     scalar_kernels.cpp
+     repack.cpp
+@@ -54,6 +55,10 @@ ggml_add_backend_library(${TARGET_NAME}
+     spacemit-env.h
+     spine_mem_pool.cpp
+     ../../include/ggml-spacemit.h)
++if(RISCV64_SPACEMIT_IME_SPEC MATCHES "IME2")
++    list(APPEND SPACEMIT_SRCS ime2_kernels.cpp)
++endif()
++ggml_add_backend_library(${TARGET_NAME} ${SPACEMIT_SRCS})
+ 
+ set_target_properties(${TARGET_NAME} PROPERTIES
+     C_VISIBILITY_PRESET hidden
