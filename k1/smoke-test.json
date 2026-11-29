@@ -1,0 +1,32 @@
+{
+  "date": "2026-11-29",
+  "checks": [
+    {
+      "model": "2B",
+      "profile": "daily",
+      "health": "ok",
+      "web_ui": "ok",
+      "chat_answer": "巴黎",
+      "packaged_module": "libdecode3-fastload.so",
+      "ready_s": 15.15
+    },
+    {
+      "model": "4B",
+      "profile": "daily",
+      "health": "ok",
+      "web_ui": "ok",
+      "chat_answer": "巴黎",
+      "packaged_module": "libdecode3-fastload.so",
+      "ready_s": 18.93
+    },
+    {
+      "model": "2B",
+      "profile": "repeat-rvv",
+      "health": "ok",
+      "web_ui": "ok",
+      "chat_answer": "巴黎",
+      "packaged_module": "libq8-pack-rvv.so",
+      "ready_s": 10.71
+    }
+  ]
+}

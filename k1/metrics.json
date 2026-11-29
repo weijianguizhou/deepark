@@ -1,0 +1,66 @@
+{
+  "version": "k1-2026.11.29",
+  "uniform_baseline_2026_11_06": {
+    "scope": "K1, Q4_0, same model and weights per pair, fixed 512 input tokens and 128 generated tokens, exclusive eight CPU cores, 8 GiB cgroup including 1 GiB reserved, swap=0",
+    "unit": {
+      "decode": "token/s",
+      "prefill": "token/s",
+      "ttft": "seconds",
+      "peak": "GiB"
+    },
+    "2B": {
+      "baseline": {
+        "decode": 3.2203471166514324,
+        "prefill": 17.829393562603432,
+        "ttft": 28.756253002444282,
+        "peak": 3.383575439453125
+      },
+      "optimized": {
+        "decode": 5.515528405644444,
+        "prefill": 20.278234406607076,
+        "ttft": 25.284731930005364,
+        "peak": 3.6727027893066406
+      }
+    },
+    "4B": {
+      "baseline": {
+        "decode": 1.4308646426609342,
+        "prefill": 6.559053564440474,
+        "ttft": 78.14950904890429,
+        "peak": 6.171367645263672
+      },
+      "optimized": {
+        "decode": 2.822073279465806,
+        "prefill": 8.738737653162165,
+        "ttft": 58.68150845915079,
+        "peak": 6.747798919677734
+      }
+    }
+  },
+  "rvv_q8_activation_packing_2026_11_29": {
+    "scope": "K1 original 16 GB board, 2B Q4_0, no cache reuse, exclusive eight CPU cores, ABBA per workload",
+    "fixed_repeated_512_128_consensus_63": {
+      "baseline_decode_tps": 19.69911998447027,
+      "candidate_decode_tps": 20.86896908360824,
+      "baseline_prefill_tps": 26.738577424645193,
+      "candidate_prefill_tps": 29.26590005060657,
+      "output_ids_equal": true,
+      "decode_gain_percent": 5.938585581793587,
+      "prefill_gain_percent": 9.451971156969341
+    },
+    "natural_41_128_mtp2": {
+      "baseline_decode_tps": 4.58154396083422,
+      "candidate_decode_tps": 4.645431327109931,
+      "baseline_prefill_tps": 20.442892779021804,
+      "candidate_prefill_tps": 24.62007028129331,
+      "output_ids_equal": true,
+      "decode_gain_percent": 1.3944505787101047,
+      "prefill_gain_percent": 20.433397305483414
+    },
+    "bitwise_validation_cases": 192,
+    "milestones_tok_s": {
+      "24": false,
+      "30": false
+    }
+  }
+}

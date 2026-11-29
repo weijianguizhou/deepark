@@ -1,5 +1,7 @@
 # VM / Generic Linux Deployment
 
+K1 原板部署与实机基线见 [K1 板端定版](k1/README.md)。
+
 这是给**虚拟机或普通 Linux 机器**用的可运行部署包，不是 K1 板卡 `deploy.sh` 的替代品。
 
 ## 适用环境
